@@ -22,6 +22,11 @@ function getSourceUrl(output) {
   return sourceUrl;
 }
 
+function getYoutubeBaseFlags() {
+  const extractorArgs = process.env.YTDLP_YOUTUBE_EXTRACTOR_ARGS;
+  return extractorArgs ? { extractorArgs } : {};
+}
+
 function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId, parseLimit, parseBitrate }) {
   const router = Router();
 
@@ -38,10 +43,10 @@ function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId
 
     try {
       const stdout = await runYtDlp(`https://www.youtube.com/watch?v=${resolvedVideoId}`, {
+        ...getYoutubeBaseFlags(),
         noPlaylist: true,
         dumpSingleJson: true,
-        skipDownload: true,
-        extractorArgs: 'youtube:player_client=android'
+        skipDownload: true
       });
 
       res.json({ success: true, info: parseYtDlpJson(stdout) });
@@ -61,9 +66,9 @@ function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId
 
     try {
       const stdout = await runYtDlp(`ytsearch${limit}:${q}`, {
+        ...getYoutubeBaseFlags(),
         flatPlaylist: true,
-        dumpSingleJson: true,
-        extractorArgs: 'youtube:player_client=android'
+        dumpSingleJson: true
       });
       const payload = parseYtDlpJson(stdout);
       const entries = Array.isArray(payload.entries) ? payload.entries : [];
@@ -99,16 +104,13 @@ function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId
     try {
       const videoUrl = `https://www.youtube.com/watch?v=${resolvedVideoId}`;
       const stdout = await runYtDlp(videoUrl, {
+        ...getYoutubeBaseFlags(),
         f: "bestaudio/best",
         noPlaylist: true,
         getUrl: true,
-        extractorArgs: "youtube:player_client=android",
       });
 
-      const sourceUrl = stdout.trim().split("\n").pop();
-      if (!sourceUrl || !sourceUrl.startsWith("http")) {
-        throw new Error("Failed to resolve source audio URL");
-      }
+      const sourceUrl = getSourceUrl(stdout);
 
       res.setHeader("Content-Type", "audio/mpeg");
       res.setHeader("Cache-Control", "no-store");
@@ -189,7 +191,9 @@ function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId
 
     try {
       const stdout = await runYtDlp(`https://www.youtube.com/watch?v=${resolvedVideoId}`, {
-        noPlaylist: true, getTitle: true, extractorArgs: 'youtube:player_client=android'
+        ...getYoutubeBaseFlags(),
+        noPlaylist: true,
+        getTitle: true
       });
       const baseUrl = `${req.protocol}://${req.get('host')}`;
       res.json({ success: true, id: resolvedVideoId, title: stdout.trim().split('\n')[0] || 'Unknown title', url: `${baseUrl}/youtube/stream/mp3?videoId=${resolvedVideoId}&bitrate=${encodeURIComponent(bitrate)}`, format: 'audio/mpeg', source: 'youtube', quality: `mp3-${bitrate}` });
@@ -207,7 +211,10 @@ function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId
 
     try {
       const stdout = await runYtDlp(`https://www.youtube.com/watch?v=${resolvedVideoId}&list=RD${resolvedVideoId}`, {
-        flatPlaylist: true, playlistEnd: limit + 1, dumpSingleJson: true, extractorArgs: 'youtube:player_client=android'
+        ...getYoutubeBaseFlags(),
+        flatPlaylist: true,
+        playlistEnd: limit + 1,
+        dumpSingleJson: true
       });
       const payload = parseYtDlpJson(stdout);
       const entries = Array.isArray(payload.entries) ? payload.entries : [];
