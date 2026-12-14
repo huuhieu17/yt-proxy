@@ -5,3 +5,5 @@ npm-debug.log*
 Dockerfile
 docker-compose.yml
 README.md
+cookies.txt
+*.cookies.txt

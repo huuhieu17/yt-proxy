@@ -1,4 +1,12 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { Router } = require('express');
+
+const RUNTIME_COOKIES_PATH = path.join(os.tmpdir(), 'yt-dlp-youtube-cookies.txt');
+let cachedCookiesSourceMtimeMs = null;
+let cachedCookiesBase64 = null;
+let missingCookiesWarnedPath = null;
 
 function parseYtDlpJson(output) {
   return typeof output === 'string' ? JSON.parse(output) : output;
@@ -22,9 +30,50 @@ function getSourceUrl(output) {
   return sourceUrl;
 }
 
+function resolveYoutubeCookiesPath() {
+  const cookiesPath = process.env.YTDLP_COOKIES && process.env.YTDLP_COOKIES.trim();
+  if (cookiesPath) {
+    try {
+      const stat = fs.statSync(cookiesPath);
+      if (stat.isFile() && stat.size > 0) {
+        if (cachedCookiesSourceMtimeMs !== stat.mtimeMs || !fs.existsSync(RUNTIME_COOKIES_PATH)) {
+          fs.copyFileSync(cookiesPath, RUNTIME_COOKIES_PATH);
+          fs.chmodSync(RUNTIME_COOKIES_PATH, 0o600);
+          cachedCookiesSourceMtimeMs = stat.mtimeMs;
+        }
+        missingCookiesWarnedPath = null;
+        return RUNTIME_COOKIES_PATH;
+      }
+    } catch {
+      if (missingCookiesWarnedPath !== cookiesPath) {
+        console.warn(`[${new Date().toISOString()}] YTDLP_COOKIES file not found or unreadable: ${cookiesPath}`);
+        missingCookiesWarnedPath = cookiesPath;
+      }
+      return null;
+    }
+  }
+
+  const cookiesBase64 = process.env.YTDLP_COOKIES_BASE64 && process.env.YTDLP_COOKIES_BASE64.trim();
+  if (cookiesBase64) {
+    if (cachedCookiesBase64 !== cookiesBase64 || !fs.existsSync(RUNTIME_COOKIES_PATH)) {
+      const decoded = Buffer.from(cookiesBase64, 'base64').toString('utf8');
+      if (!decoded.trim()) return null;
+      fs.writeFileSync(RUNTIME_COOKIES_PATH, decoded, { mode: 0o600 });
+      cachedCookiesBase64 = cookiesBase64;
+    }
+    return RUNTIME_COOKIES_PATH;
+  }
+
+  return null;
+}
+
 function getYoutubeBaseFlags() {
+  const flags = {};
   const extractorArgs = process.env.YTDLP_YOUTUBE_EXTRACTOR_ARGS;
-  return extractorArgs ? { extractorArgs } : {};
+  if (extractorArgs) flags.extractorArgs = extractorArgs;
+  const cookiesPath = resolveYoutubeCookiesPath();
+  if (cookiesPath) flags.cookies = cookiesPath;
+  return flags;
 }
 
 function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId, parseLimit, parseBitrate }) {

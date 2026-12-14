@@ -126,6 +126,27 @@ curl "http://localhost:3000/soundcloud/search?q=lofi&limit=5"
 - ffmpeg (bundled via npm package `ffmpeg-static`, no global install required)
 - Express.js
 
+## 🍪 YouTube Cookies (tránh lỗi `Sign in to confirm you’re not a bot`)
+
+Khi chạy trên VPS/NAS, YouTube có thể yêu cầu xác thực. Bạn có thể cấu hình cookie (định dạng Netscape `cookies.txt`, nên dùng tài khoản YouTube phụ) theo 1 trong 2 cách:
+
+1. **Mount file `cookies.txt` (khuyên dùng cho Docker / Synology):**
+   - Đặt file `cookies.txt` cạnh `docker-compose.yml`.
+   - Bỏ comment phần `YTDLP_COOKIES` và `volumes` trong `docker-compose.yml`:
+     ```yaml
+     environment:
+       - YTDLP_COOKIES=/app/cookies.txt
+     volumes:
+       - ./cookies.txt:/app/cookies.txt:ro
+     ```
+   - Service sẽ tự copy sang thư mục tạm có quyền ghi nên mount `:ro` không bị lỗi, và tự nhận lại khi bạn cập nhật file `cookies.txt`.
+
+2. **Dùng biến môi trường `YTDLP_COOKIES_BASE64`:**
+   ```bash
+   base64 -i cookies.txt | tr -d '\n'
+   ```
+   Gán chuỗi kết quả vào biến môi trường `YTDLP_COOKIES_BASE64`.
+
 ## GitHub Actions - Docker Hub
 
 Workflow `.github/workflows/docker-publish.yml` sẽ tự động build và push image lên Docker Hub khi push vào branch `main` hoặc `master`, và khi tạo tag dạng `v1.0.0`.

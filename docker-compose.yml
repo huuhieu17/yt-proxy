@@ -8,6 +8,9 @@ services:
     environment:
       - PORT=7777
       - TZ=Asia/Ho_Chi_Minh
+      - YTDLP_COOKIES=/app/cookies/cookies.txt
+    volumes:
+      - /volume1/docker/youtube-proxy:/app/cookies:ro
     ports:
       - "7777:7777"
     restart: unless-stopped
