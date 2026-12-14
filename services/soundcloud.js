@@ -140,6 +140,7 @@ function createSoundCloudRouter({ runYtDlp, spawn, getFfmpegCommand, parseLimit,
       const sourceUrl = getSourceUrl(stdout);
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Accept-Ranges', 'none');
       ffmpeg = spawn(getFfmpegCommand(), [
         '-hide_banner',
         '-loglevel', 'error',

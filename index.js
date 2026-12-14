@@ -22,6 +22,16 @@ async function runYtDlp(url, flags = {}, timeout = 30000) {
   }
 }
 
+function getYtDlpCommand() {
+  if (process.env.YTDLP_BIN) return process.env.YTDLP_BIN;
+  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  try {
+    return require.resolve(`yt-dlp-exec/bin/${binName}`);
+  } catch {
+    return 'yt-dlp';
+  }
+}
+
 function getFfmpegCommand() {
   if (process.env.FFMPEG_BIN) return process.env.FFMPEG_BIN;
   if (ffmpegPath) return ffmpegPath;
@@ -64,7 +74,7 @@ app.use((req, res, next) => {
   next();
 });
 
-const routeDependencies = { runYtDlp, spawn, getFfmpegCommand, extractVideoId, parseLimit, parseBitrate };
+const routeDependencies = { runYtDlp, spawn, getYtDlpCommand, getFfmpegCommand, extractVideoId, parseLimit, parseBitrate };
 app.use('/youtube', createYoutubeRouter(routeDependencies));
 app.use('/soundcloud', createSoundCloudRouter(routeDependencies));
 app.use('/', createYoutubeRouter(routeDependencies));

@@ -76,7 +76,7 @@ function getYoutubeBaseFlags() {
   return flags;
 }
 
-function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId, parseLimit, parseBitrate }) {
+function createYoutubeRouter({ runYtDlp, spawn, getYtDlpCommand, getFfmpegCommand, extractVideoId, parseLimit, parseBitrate }) {
   const router = Router();
 
   router.get('/info', async (req, res) => {
@@ -150,62 +150,251 @@ function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId
       });
     }
 
+    const videoUrl = `https://www.youtube.com/watch?v=${resolvedVideoId}`;
+    const ytDlpArgs = [
+      "--no-playlist",
+      "--no-part",
+      "--quiet",
+      "--no-warnings",
+      "-f",
+      "bestaudio/best",
+      "-o",
+      "-",
+    ];
+    const baseFlags = getYoutubeBaseFlags();
+    if (baseFlags.extractorArgs) {
+      ytDlpArgs.push("--extractor-args", baseFlags.extractorArgs);
+    }
+    if (baseFlags.cookies) {
+      ytDlpArgs.push("--cookies", baseFlags.cookies);
+    }
+    ytDlpArgs.push(videoUrl);
+
+    const ffmpegArgs = [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-i",
+      "pipe:0",
+      "-vn",
+      "-sn",
+      "-dn",
+      "-c:a",
+      "libmp3lame",
+      "-b:a",
+      bitrate,
+      "-f",
+      "mp3",
+      "pipe:1",
+    ];
+
+    let ytDlpProcess;
+    let ffmpeg;
+    let ytDlpExited = false;
+    let ffmpegExited = false;
+    let streamStarted = false;
+    let responseFinished = false;
+    let disconnectHandled = false;
+    let forceKillTimer;
+    let ytDlpStderr = "";
+    let ffmpegStderr = "";
+
+    const appendStderr = (current, chunk) => {
+      const next = current + chunk.toString();
+      return next.length > 4096 ? next.slice(-4096) : next;
+    };
+
+    const clearForceKillTimer = () => {
+      if (ytDlpExited && ffmpegExited && forceKillTimer) {
+        clearTimeout(forceKillTimer);
+        forceKillTimer = null;
+      }
+    };
+
+    const stopProcesses = () => {
+      if (ytDlpProcess && !ytDlpExited && !ytDlpProcess.killed) {
+        ytDlpProcess.kill("SIGTERM");
+      }
+      if (ffmpeg && !ffmpegExited && !ffmpeg.killed) {
+        ffmpeg.kill("SIGTERM");
+      }
+      if (!forceKillTimer && (!ytDlpExited || !ffmpegExited)) {
+        forceKillTimer = setTimeout(() => {
+          if (ytDlpProcess && !ytDlpExited && !ytDlpProcess.killed) {
+            ytDlpProcess.kill("SIGKILL");
+          }
+          if (ffmpeg && !ffmpegExited && !ffmpeg.killed) {
+            ffmpeg.kill("SIGKILL");
+          }
+        }, 2000);
+        forceKillTimer.unref();
+      }
+    };
+
+    const sendFailure = (rawMessage) => {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      const errorMessage = String(rawMessage || "");
+      const isFfmpegMissing = errorMessage.includes("ffmpeg is unavailable");
+      const isUnavailable =
+        errorMessage.includes("This video is not available") ||
+        errorMessage.includes("Video unavailable") ||
+        errorMessage.includes("Private video") ||
+        errorMessage.includes("Sign in to confirm your age");
+      const isBotBlocked =
+        errorMessage.includes("Sign in to confirm you’re not a bot") ||
+        errorMessage.includes("Sign in to confirm you're not a bot");
+
+      res.status(500).json({
+        success: false,
+        error: isFfmpegMissing
+          ? "MP3 transcoder is unavailable on server"
+          : isBotBlocked
+            ? "YouTube requires valid cookies to verify this request"
+            : isUnavailable
+              ? "Video is unavailable or restricted on YouTube"
+              : "Failed to stream MP3 from YouTube",
+      });
+    };
+
     try {
-      const videoUrl = `https://www.youtube.com/watch?v=${resolvedVideoId}`;
-      const stdout = await runYtDlp(videoUrl, {
-        ...getYoutubeBaseFlags(),
-        f: "bestaudio/best",
-        noPlaylist: true,
-        getUrl: true,
+      const ytDlpCommand = getYtDlpCommand ? getYtDlpCommand() : "yt-dlp";
+      const ffmpegCommand = getFfmpegCommand();
+
+      ytDlpProcess = spawn(ytDlpCommand, ytDlpArgs, {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      ffmpeg = spawn(ffmpegCommand, ffmpegArgs, {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
       });
 
-      const sourceUrl = getSourceUrl(stdout);
-
-      res.setHeader("Content-Type", "audio/mpeg");
-      res.setHeader("Cache-Control", "no-store");
-
-      const ffmpeg = spawn(
-        getFfmpegCommand(),
-        [
-          "-i",
-          sourceUrl,
-          "-vn",
-          "-acodec",
-          "libmp3lame",
-          "-ab",
-          bitrate,
-          "-f",
-          "mp3",
-          "pipe:1",
-        ],
-        { stdio: ["ignore", "pipe", "pipe"] },
-      );
-
-      ffmpeg.stdout.pipe(res);
-
-      ffmpeg.on("error", (err) => {
-        console.error(
-          `[${new Date().toISOString()}] ffmpeg spawn error:`,
-          err.message,
-        );
-        if (!res.headersSent) {
-          res
-            .status(500)
-            .json({ success: false, error: "Failed to start MP3 transcoder" });
-        } else {
-          res.end();
+      ytDlpProcess.stdout.on("error", (err) => {
+        if (err && err.code !== "EPIPE" && err.code !== "ERR_STREAM_DESTROYED") {
+          console.error(
+            `[${new Date().toISOString()}] YouTube yt-dlp stdout error:`,
+            err.message,
+          );
         }
       });
 
-      ffmpeg.on("close", () => {
+      ffmpeg.stdin.on("error", (err) => {
+        if (err && err.code !== "EPIPE" && err.code !== "ERR_STREAM_DESTROYED") {
+          console.error(
+            `[${new Date().toISOString()}] YouTube ffmpeg stdin error:`,
+            err.message,
+          );
+        }
+      });
+
+      ytDlpProcess.stdout.pipe(ffmpeg.stdin);
+
+      ytDlpProcess.stderr.on("data", (data) => {
+        ytDlpStderr = appendStderr(ytDlpStderr, data);
+        const msg = data.toString().trim();
+        if (msg) {
+          console.error(`[${new Date().toISOString()}] YouTube yt-dlp: ${msg}`);
+        }
+      });
+
+      ffmpeg.stderr.on("data", (data) => {
+        ffmpegStderr = appendStderr(ffmpegStderr, data);
+        const msg = data.toString().trim();
+        if (msg) {
+          console.error(`[${new Date().toISOString()}] YouTube ffmpeg: ${msg}`);
+        }
+      });
+
+      ffmpeg.stdout.on("data", (chunk) => {
+        if (res.writableEnded || disconnectHandled) return;
+        if (!streamStarted) {
+          streamStarted = true;
+          res.setHeader("Content-Type", "audio/mpeg");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("Accept-Ranges", "none");
+        }
+        if (!res.write(chunk)) {
+          ffmpeg.stdout.pause();
+          res.once("drain", () => {
+            if (!disconnectHandled && !ffmpegExited) {
+              ffmpeg.stdout.resume();
+            }
+          });
+        }
+      });
+
+      ytDlpProcess.on("error", (err) => {
+        ytDlpExited = true;
+        clearForceKillTimer();
+        console.error(
+          `[${new Date().toISOString()}] YouTube yt-dlp spawn error:`,
+          err.message,
+        );
+        stopProcesses();
+        sendFailure(err.message);
+      });
+
+      ffmpeg.on("error", (err) => {
+        ffmpegExited = true;
+        clearForceKillTimer();
+        console.error(
+          `[${new Date().toISOString()}] YouTube ffmpeg spawn error:`,
+          err.message,
+        );
+        stopProcesses();
+        sendFailure(err.message);
+      });
+
+      ytDlpProcess.on("close", (code, signal) => {
+        ytDlpExited = true;
+        clearForceKillTimer();
+        if (code !== 0 && !disconnectHandled) {
+          console.error(
+            `[${new Date().toISOString()}] YouTube yt-dlp exited with code ${code}, signal=${signal || "none"}`,
+          );
+          if (!streamStarted) {
+            stopProcesses();
+            sendFailure(ytDlpStderr || `yt-dlp exited with code ${code}`);
+          }
+        }
+      });
+
+      ffmpeg.on("close", (code, signal) => {
+        ffmpegExited = true;
+        clearForceKillTimer();
+        if (code !== 0 && !disconnectHandled) {
+          console.error(
+            `[${new Date().toISOString()}] YouTube ffmpeg exited with code ${code}, signal=${signal || "none"}`,
+          );
+          if (!streamStarted) {
+            stopProcesses();
+            sendFailure(ytDlpStderr || ffmpegStderr || `ffmpeg exited with code ${code}`);
+            return;
+          }
+        }
+        if (!streamStarted && !disconnectHandled) {
+          sendFailure(ytDlpStderr || ffmpegStderr || "Empty audio stream");
+          return;
+        }
         if (!res.writableEnded) {
           res.end();
         }
       });
 
-      req.on("close", () => {
-        if (!ffmpeg.killed) {
-          ffmpeg.kill("SIGKILL");
+      res.on("finish", () => {
+        responseFinished = true;
+      });
+
+      res.on("close", () => {
+        if (!responseFinished && !res.writableFinished && (!ytDlpExited || !ffmpegExited)) {
+          disconnectHandled = true;
+          console.warn(
+            `[${new Date().toISOString()}] YouTube client disconnected; stopping yt-dlp and ffmpeg`,
+          );
+          stopProcesses();
         }
       });
     } catch (error) {
@@ -213,22 +402,8 @@ function createYoutubeRouter({ runYtDlp, spawn, getFfmpegCommand, extractVideoId
         `[${new Date().toISOString()}] stream/mp3 error:`,
         error.message,
       );
-      const errorMessage = String(error.message || "");
-      const isFfmpegMissing = errorMessage.includes("ffmpeg is unavailable");
-      const isUnavailable =
-        errorMessage.includes("This video is not available") ||
-        errorMessage.includes("Video unavailable") ||
-        errorMessage.includes("Private video") ||
-        errorMessage.includes("Sign in to confirm your age");
-
-      res.status(500).json({
-        success: false,
-        error: isFfmpegMissing
-          ? "MP3 transcoder is unavailable on server"
-          : isUnavailable
-            ? "Video is unavailable or restricted on YouTube"
-            : "Failed to stream MP3 from YouTube",
-      });
+      stopProcesses();
+      sendFailure(error.message);
     }
   });
 
